@@ -6,7 +6,7 @@ import type {
   OrderStatus,
   PaymentStatus,
   ProductStatus,
-} from "@/lib/mock-data"
+} from "@/lib/types"
 import { sentenceCaseStatus } from "@/lib/format"
 import { cn } from "@/lib/utils"
 

@@ -21,11 +21,12 @@ import {
   CommandSeparator,
 } from "@/components/ui/command"
 import {
-  mockCustomers,
-  mockOrders,
-  mockProducts,
-  quickActions,
-} from "@/lib/mock-data"
+  fetchCustomers,
+  fetchOrders,
+  fetchProducts,
+} from "@/lib/db/queries"
+import type { Customer, Order, Product } from "@/lib/types"
+import { quickActions } from "@/lib/types"
 
 type CommandPaletteProps = {
   open: boolean
@@ -43,6 +44,10 @@ const actionIcons: Record<string, React.ComponentType<{ className?: string }>> =
 
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const router = useRouter()
+  const [products, setProducts] = React.useState<Product[]>([])
+  const [orders, setOrders] = React.useState<Order[]>([])
+  const [customers, setCustomers] = React.useState<Customer[]>([])
+  const loadedRef = React.useRef(false)
 
   const runCommand = React.useCallback(
     (href: string) => {
@@ -62,6 +67,31 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     document.addEventListener("keydown", onKeyDown)
     return () => document.removeEventListener("keydown", onKeyDown)
   }, [open, onOpenChange])
+
+  React.useEffect(() => {
+    if (!open || loadedRef.current) return
+    let cancelled = false
+    async function load() {
+      try {
+        const [p, o, c] = await Promise.all([
+          fetchProducts(),
+          fetchOrders(),
+          fetchCustomers(),
+        ])
+        if (cancelled) return
+        setProducts(p)
+        setOrders(o)
+        setCustomers(c)
+        loadedRef.current = true
+      } catch {
+        // Keep palette usable for quick actions even if search data fails
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [open])
 
   return (
     <CommandDialog
@@ -94,7 +124,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         <CommandSeparator />
 
         <CommandGroup heading="Products">
-          {mockProducts.map((product) => (
+          {products.map((product) => (
             <CommandItem
               key={product.id}
               value={`${product.name} ${product.sku} ${product.category}`}
@@ -114,17 +144,17 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         <CommandSeparator />
 
         <CommandGroup heading="Orders">
-          {mockOrders.map((order) => (
+          {orders.map((order) => (
             <CommandItem
               key={order.id}
-              value={`${order.number} ${order.customer} ${order.status}`}
+              value={`${order.orderNumber} ${order.customerName} ${order.status}`}
               onSelect={() => runCommand(`/orders/${order.id}`)}
             >
               <ShoppingBag className="size-4 text-muted-foreground" />
               <div className="flex min-w-0 flex-col">
-                <span className="truncate">{order.number}</span>
+                <span className="truncate">{order.orderNumber}</span>
                 <span className="truncate text-xs text-muted-foreground">
-                  {order.customer} · {order.status}
+                  {order.customerName} · {order.status}
                 </span>
               </div>
             </CommandItem>
@@ -134,7 +164,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         <CommandSeparator />
 
         <CommandGroup heading="Customers">
-          {mockCustomers.map((customer) => (
+          {customers.map((customer) => (
             <CommandItem
               key={customer.id}
               value={`${customer.name} ${customer.email}`}

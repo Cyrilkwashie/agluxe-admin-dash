@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { toast } from "sonner"
@@ -20,10 +20,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { useSimulatedLoading } from "@/hooks/use-simulated-loading"
+import { useDashboardRealtime } from "@/hooks/use-dashboard-realtime"
+import { updateOrderStatus } from "@/lib/db/mutations"
+import { fetchOrders } from "@/lib/db/queries"
 import { exportToCsv } from "@/lib/export-csv"
 import { formatCurrency, sentenceCaseStatus } from "@/lib/format"
-import { orders as mockOrders, type Order, type OrderStatus } from "@/lib/mock-data"
+import type { Order, OrderStatus } from "@/lib/types"
 
 const STATUS_FILTERS: Array<OrderStatus | "ALL"> = [
   "ALL",
@@ -39,10 +41,31 @@ const STATUS_FILTERS: Array<OrderStatus | "ALL"> = [
 
 export function OrdersTable() {
   const router = useRouter()
-  const loading = useSimulatedLoading()
-  const [orders, setOrders] = useState<Order[]>(mockOrders)
+  const [loading, setLoading] = useState(true)
+  const [orders, setOrders] = useState<Order[]>([])
   const [statusFilter, setStatusFilter] = useState<OrderStatus | "ALL">("ALL")
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+
+  const load = useCallback(async () => {
+    try {
+      const data = await fetchOrders()
+      setOrders(data)
+    } catch {
+      toast.error("Failed to load orders")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useDashboardRealtime({
+    onNewOrder: () => {
+      void load()
+    },
+  })
 
   const filtered = useMemo(
     () =>
@@ -109,15 +132,19 @@ export function OrdersTable() {
     },
   ]
 
-  function updateSelectedStatus(status: OrderStatus, label: string) {
-    if (selectedIds.size === 0) return
-    setOrders((prev) =>
-      prev.map((order) =>
-        selectedIds.has(order.id) ? { ...order, status } : order
+  async function updateSelectedStatus(status: OrderStatus, label: string) {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    try {
+      await updateOrderStatus(ids, status)
+      toast.success(
+        `${label} for ${ids.length} order${ids.length === 1 ? "" : "s"}`
       )
-    )
-    toast.success(`${label} for ${selectedIds.size} order${selectedIds.size === 1 ? "" : "s"}`)
-    setSelectedIds(new Set())
+      setSelectedIds(new Set())
+      await load()
+    } catch {
+      toast.error("Failed to update order status")
+    }
   }
 
   function handleExport() {
@@ -134,7 +161,9 @@ export function OrdersTable() {
         createdAt: order.createdAt,
       }))
     )
-    toast.success(`Exported ${filtered.length} order${filtered.length === 1 ? "" : "s"}`)
+    toast.success(
+      `Exported ${filtered.length} order${filtered.length === 1 ? "" : "s"}`
+    )
   }
 
   if (loading) {
@@ -190,7 +219,9 @@ export function OrdersTable() {
               type="button"
               size="sm"
               variant="secondary"
-              onClick={() => updateSelectedStatus("CONFIRMED", "Marked confirmed")}
+              onClick={() =>
+                void updateSelectedStatus("CONFIRMED", "Marked confirmed")
+              }
             >
               Mark confirmed
             </Button>
@@ -198,7 +229,9 @@ export function OrdersTable() {
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => updateSelectedStatus("CANCELLED", "Marked cancelled")}
+              onClick={() =>
+                void updateSelectedStatus("CANCELLED", "Marked cancelled")
+              }
             >
               Mark cancelled
             </Button>

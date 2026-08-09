@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { ArrowDownRight, ArrowUpRight } from "lucide-react"
 import {
@@ -15,6 +15,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
+import { toast } from "sonner"
 
 import { Panel } from "@/components/shared/kpi-card"
 import {
@@ -30,26 +31,21 @@ import {
   CardTitle,
 } from "@/components/ui/card"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { useSimulatedLoading } from "@/hooks/use-simulated-loading"
+import { fetchAnalytics } from "@/lib/db/queries"
 import {
   formatCurrency,
   formatNumber,
   formatPercent,
   trendClass,
 } from "@/lib/format"
-import {
-  analyticsRevenue,
-  analyticsStats,
-  bestSellers,
-  channelBreakdown,
-  worstSellers,
-} from "@/lib/mock-data"
+import type { SellerRow } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 const CHART_AXIS = "#94A3B8"
 const PRIMARY = "#6D3FE0"
 
-type RangeKey = keyof typeof analyticsRevenue
+type AnalyticsData = Awaited<ReturnType<typeof fetchAnalytics>>
+type RangeKey = keyof AnalyticsData["analyticsRevenue"]
 
 const rangeLabels: Record<RangeKey, string> = {
   today: "Today",
@@ -82,7 +78,7 @@ function SellerList({
 }: {
   title: string
   description: string
-  rows: typeof bestSellers
+  rows: SellerRow[]
   emptyHint: string
 }) {
   return (
@@ -129,10 +125,31 @@ function SellerList({
 }
 
 export function AnalyticsDashboard() {
-  const loading = useSimulatedLoading()
+  const [data, setData] = useState<AnalyticsData | null>(null)
+  const [loading, setLoading] = useState(true)
   const [range, setRange] = useState<RangeKey>("week")
-  const chartData = analyticsRevenue[range]
-  const aovUp = analyticsStats.aovChange >= 0
+
+  const load = useCallback(async () => {
+    try {
+      const analytics = await fetchAnalytics()
+      setData(analytics)
+    } catch {
+      toast.error("Failed to load analytics")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const chartData = data?.analyticsRevenue[range] ?? []
+  const analyticsStats = data?.analyticsStats
+  const bestSellers = data?.bestSellers ?? []
+  const worstSellers = data?.worstSellers ?? []
+  const channelBreakdown = data?.channelBreakdown ?? []
+  const aovUp = (analyticsStats?.aovChange ?? 0) >= 0
 
   return (
     <div className="mx-auto max-w-7xl space-y-4">
@@ -155,7 +172,7 @@ export function AnalyticsDashboard() {
         }
       />
 
-      {loading ? (
+      {loading || !analyticsStats ? (
         <div className="space-y-4">
           <CardGridSkeleton count={3} className="sm:grid-cols-3 xl:grid-cols-3" />
           <ChartSkeleton />

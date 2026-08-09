@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
 import { ImageIcon, MoreHorizontal, Plus, Upload } from "lucide-react"
 import { toast } from "sonner"
 
@@ -37,33 +37,22 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
-import { useSimulatedLoading } from "@/hooks/use-simulated-loading"
+import { useDashboardRealtime } from "@/hooks/use-dashboard-realtime"
+import {
+  archiveProducts,
+  setProductsStatus,
+  upsertProduct,
+} from "@/lib/db/mutations"
+import { fetchCategories, fetchProducts } from "@/lib/db/queries"
 import { exportToCsv } from "@/lib/export-csv"
 import { formatCurrency, sentenceCaseStatus } from "@/lib/format"
-import {
-  categories,
-  products as initialProducts,
-  type Product,
-  type ProductStatus,
-} from "@/lib/mock-data"
+import type { Category, Product, ProductStatus } from "@/lib/types"
 
 const PRODUCT_STATUSES: ProductStatus[] = [
   "ACTIVE",
   "DRAFT",
   "OUT_OF_STOCK",
   "ARCHIVED",
-]
-
-const IMAGE_COLORS = [
-  "#C4B5FD",
-  "#93C5FD",
-  "#FDE68A",
-  "#A8A29E",
-  "#6EE7B7",
-  "#FCD34D",
-  "#FDA4AF",
-  "#94A3B8",
-  "#DDD6FE",
 ]
 
 type ProductFormState = {
@@ -78,7 +67,7 @@ type ProductFormState = {
   status: ProductStatus
 }
 
-const emptyForm = (): ProductFormState => ({
+const emptyForm = (categories: Category[]): ProductFormState => ({
   name: "",
   sku: "",
   categoryId: categories[0]?.id ?? "",
@@ -104,23 +93,42 @@ function formFromProduct(product: Product): ProductFormState {
   }
 }
 
-function slugify(name: string) {
-  return name
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-}
-
 export function ProductsView() {
-  const loading = useSimulatedLoading(650)
-  const [products, setProducts] = useState<Product[]>(() => [...initialProducts])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [products, setProducts] = useState<Product[]>([])
+  const [categories, setCategories] = useState<Category[]>([])
   const [categoryFilter, setCategoryFilter] = useState("all")
   const [statusFilter, setStatusFilter] = useState("all")
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [sheetOpen, setSheetOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [form, setForm] = useState<ProductFormState>(emptyForm)
+  const [form, setForm] = useState<ProductFormState>(() => emptyForm([]))
+
+  const load = useCallback(async () => {
+    try {
+      const [nextProducts, nextCategories] = await Promise.all([
+        fetchProducts(),
+        fetchCategories(),
+      ])
+      setProducts(nextProducts)
+      setCategories(nextCategories)
+    } catch {
+      toast.error("Failed to load products")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useDashboardRealtime({
+    onProductChange: () => {
+      void load()
+    },
+  })
 
   const filtered = useMemo(() => {
     return products.filter((product) => {
@@ -134,7 +142,7 @@ export function ProductsView() {
 
   function openAdd() {
     setEditingId(null)
-    setForm(emptyForm())
+    setForm(emptyForm(categories))
     setSheetOpen(true)
   }
 
@@ -144,37 +152,40 @@ export function ProductsView() {
     setSheetOpen(true)
   }
 
-  function archiveProduct(id: string) {
-    setProducts((prev) =>
-      prev.map((product) =>
-        product.id === id ? { ...product, status: "ARCHIVED" } : product
-      )
-    )
-    toast.success("Product archived")
+  async function archiveProduct(id: string) {
+    try {
+      await archiveProducts([id])
+      toast.success("Product archived")
+      await load()
+    } catch {
+      toast.error("Failed to archive product")
+    }
   }
 
-  function archiveSelected() {
-    const ids = selectedIds
-    if (ids.size === 0) return
-    const count = ids.size
-    setProducts((prev) =>
-      prev.map((product) =>
-        ids.has(product.id) ? { ...product, status: "ARCHIVED" } : product
-      )
-    )
-    setSelectedIds(new Set())
-    toast.success(`${count} products archived`)
+  async function archiveSelected() {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    try {
+      await archiveProducts(ids)
+      setSelectedIds(new Set())
+      toast.success(`${ids.length} products archived`)
+      await load()
+    } catch {
+      toast.error("Failed to archive products")
+    }
   }
 
-  function setSelectedActive() {
-    const ids = selectedIds
-    if (ids.size === 0) return
-    setProducts((prev) =>
-      prev.map((product) =>
-        ids.has(product.id) ? { ...product, status: "ACTIVE" } : product
-      )
-    )
-    setSelectedIds(new Set())
+  async function setSelectedActive() {
+    const ids = [...selectedIds]
+    if (ids.length === 0) return
+    try {
+      await setProductsStatus(ids, "ACTIVE")
+      setSelectedIds(new Set())
+      toast.success("Status set to active")
+      await load()
+    } catch {
+      toast.error("Failed to update status")
+    }
   }
 
   function handleExport() {
@@ -198,12 +209,9 @@ export function ProductsView() {
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
-  function handleSubmit(event: FormEvent) {
+  async function handleSubmit(event: FormEvent) {
     event.preventDefault()
     if (!form.name.trim() || !form.sku.trim() || !form.categoryId) return
-
-    const category = categories.find((c) => c.id === form.categoryId)
-    if (!category) return
 
     const costPrice = Number(form.costPrice) || 0
     const sellingPrice = Number(form.sellingPrice) || 0
@@ -213,53 +221,30 @@ export function ProductsView() {
       Math.floor(Number(form.lowStockThreshold) || 0)
     )
 
-    if (editingId) {
-      setProducts((prev) =>
-        prev.map((product) =>
-          product.id === editingId
-            ? {
-                ...product,
-                name: form.name.trim(),
-                sku: form.sku.trim(),
-                slug: slugify(form.name) || product.slug,
-                description: form.description.trim(),
-                categoryId: category.id,
-                category: category.name,
-                costPrice,
-                sellingPrice,
-                stockQuantity,
-                lowStockThreshold,
-                status: form.status,
-              }
-            : product
-        )
-      )
-      toast.success("Product updated")
-    } else {
-      const newProduct: Product = {
-        id: `p${Date.now()}`,
+    setSaving(true)
+    try {
+      await upsertProduct({
+        id: editingId ?? undefined,
         name: form.name.trim(),
-        slug: slugify(form.name) || `product-${Date.now()}`,
         sku: form.sku.trim(),
+        categoryId: form.categoryId,
         description: form.description.trim(),
-        categoryId: category.id,
-        category: category.name,
         costPrice,
         sellingPrice,
         stockQuantity,
         lowStockThreshold,
         status: form.status,
-        imageColor:
-          IMAGE_COLORS[Math.floor(Math.random() * IMAGE_COLORS.length)] ??
-          "#C4B5FD",
-      }
-      setProducts((prev) => [newProduct, ...prev])
-      toast.success("Product added")
+      })
+      toast.success(editingId ? "Product updated" : "Product added")
+      setSheetOpen(false)
+      setEditingId(null)
+      setForm(emptyForm(categories))
+      await load()
+    } catch {
+      toast.error(editingId ? "Failed to update product" : "Failed to add product")
+    } finally {
+      setSaving(false)
     }
-
-    setSheetOpen(false)
-    setEditingId(null)
-    setForm(emptyForm())
   }
 
   const columns: DataTableColumn<Product>[] = [
@@ -331,7 +316,7 @@ export function ProductsView() {
             <DropdownMenuItem
               variant="destructive"
               disabled={product.status === "ARCHIVED"}
-              onClick={() => archiveProduct(product.id)}
+              onClick={() => void archiveProduct(product.id)}
             >
               Archive
             </DropdownMenuItem>
@@ -433,7 +418,7 @@ export function ProductsView() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={archiveSelected}
+                  onClick={() => void archiveSelected()}
                 >
                   Archive selected
                 </Button>
@@ -441,7 +426,7 @@ export function ProductsView() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  onClick={setSelectedActive}
+                  onClick={() => void setSelectedActive()}
                 >
                   Set status ACTIVE
                 </Button>
@@ -469,7 +454,7 @@ export function ProductsView() {
 
           <form
             id="product-form"
-            onSubmit={handleSubmit}
+            onSubmit={(e) => void handleSubmit(e)}
             className="flex flex-1 flex-col gap-4 p-4"
           >
             <div className="space-y-2">
@@ -647,7 +632,12 @@ export function ProductsView() {
             >
               Cancel
             </Button>
-            <Button type="submit" form="product-form" className="w-full sm:w-auto">
+            <Button
+              type="submit"
+              form="product-form"
+              className="w-full sm:w-auto"
+              disabled={saving}
+            >
               {editingId ? "Save changes" : "Create product"}
             </Button>
           </SheetFooter>

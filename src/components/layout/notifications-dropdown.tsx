@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { formatDistanceToNow } from "date-fns"
 import {
   AlertTriangle,
@@ -20,50 +20,62 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { mockNotifications, type NotificationItem } from "@/lib/mock-data"
+import { useDashboardRealtime } from "@/hooks/use-dashboard-realtime"
+import { fetchNotifications } from "@/lib/db/queries"
+import { markNotificationsRead } from "@/lib/db/mutations"
+import type { NotificationItem } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-type LocalNotification = NotificationItem & {
-  createdAt: string
-  type: "order" | "stock" | "message"
-}
-
-const seeded: LocalNotification[] = mockNotifications.map((n, index) => {
-  const type: LocalNotification["type"] =
-    n.title.toLowerCase().includes("stock")
-      ? "stock"
-      : n.title.toLowerCase().includes("order") ||
-          n.title.toLowerCase().includes("shipment")
-        ? "order"
-        : "message"
-
-  const minutesAgo = [12, 60, 180, 60 * 26][index] ?? 120
-  return {
-    ...n,
-    type,
-    createdAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
-  }
-})
-
 const typeIcon = {
-  order: ShoppingBag,
-  stock: AlertTriangle,
-  message: MessageSquare,
+  NEW_ORDER: ShoppingBag,
+  LOW_STOCK: AlertTriangle,
+  NEW_MESSAGE: MessageSquare,
+  default: Bell,
 }
 
 export function NotificationsDropdown() {
-  const [items, setItems] = useState<LocalNotification[]>(seeded)
+  const [items, setItems] = useState<NotificationItem[]>([])
+  const [loading, setLoading] = useState(true)
+
+  const load = useCallback(async () => {
+    try {
+      const data = await fetchNotifications()
+      setItems(data)
+    } catch {
+      setItems([])
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useDashboardRealtime({
+    onNotification: () => {
+      void load()
+    },
+    onNewOrder: () => {
+      void load()
+    },
+    onProductChange: () => {
+      void load()
+    },
+  })
 
   const unreadCount = useMemo(
     () => items.filter((n) => n.unread).length,
     [items]
   )
 
-  function markAllRead() {
+  async function markAllRead() {
+    await markNotificationsRead()
     setItems((prev) => prev.map((n) => ({ ...n, unread: false })))
   }
 
-  function markOneRead(id: string) {
+  async function markOneRead(id: string) {
+    await markNotificationsRead([id])
     setItems((prev) =>
       prev.map((n) => (n.id === id ? { ...n, unread: false } : n))
     )
@@ -76,7 +88,7 @@ export function NotificationsDropdown() {
           <Button
             variant="ghost"
             size="icon"
-            className="relative text-muted-foreground"
+            className="relative size-8 text-muted-foreground"
             aria-label={
               unreadCount > 0
                 ? `Notifications, ${unreadCount} unread`
@@ -113,7 +125,7 @@ export function NotificationsDropdown() {
               disabled={unreadCount === 0}
               onClick={(event) => {
                 event.preventDefault()
-                markAllRead()
+                void markAllRead()
               }}
             >
               <CheckCheck className="size-3.5" />
@@ -123,13 +135,19 @@ export function NotificationsDropdown() {
         </DropdownMenuGroup>
         <DropdownMenuSeparator className="m-0" />
         <div className="max-h-80 overflow-y-auto py-1" role="list">
-          {items.length === 0 ? (
+          {loading ? (
+            <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+              Loading…
+            </p>
+          ) : items.length === 0 ? (
             <p className="px-4 py-8 text-center text-sm text-muted-foreground">
               You&apos;re all caught up.
             </p>
           ) : (
             items.map((notification) => {
-              const Icon = typeIcon[notification.type]
+              const Icon =
+                typeIcon[notification.type as keyof typeof typeIcon] ??
+                typeIcon.default
               return (
                 <button
                   key={notification.id}
@@ -139,19 +157,9 @@ export function NotificationsDropdown() {
                     "flex w-full cursor-pointer items-start gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none",
                     notification.unread && "bg-primary/5"
                   )}
-                  onClick={() => markOneRead(notification.id)}
+                  onClick={() => void markOneRead(notification.id)}
                 >
-                  <span
-                    className={cn(
-                      "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg",
-                      notification.type === "stock" &&
-                        "bg-amber-500/15 text-amber-700 dark:text-amber-400",
-                      notification.type === "order" &&
-                        "bg-primary/15 text-primary",
-                      notification.type === "message" &&
-                        "bg-sky-500/15 text-sky-700 dark:text-sky-400"
-                    )}
-                  >
+                  <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
                     <Icon className="size-4" aria-hidden />
                   </span>
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">

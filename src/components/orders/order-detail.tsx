@@ -1,12 +1,17 @@
+"use client"
+
+import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { Check } from "lucide-react"
+import { toast } from "sonner"
 
+import { FadeIn, TableSkeleton } from "@/components/shared/motion"
 import { PageHeader, Panel } from "@/components/shared/page-header"
 import {
   OrderStatusBadge,
   PaymentStatusBadge,
   SourceBadge,
-} from "@/components/shared/status-badges"
+} from "@/components/shared/status-badge"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import {
@@ -23,13 +28,14 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { fetchCustomerById, fetchOrderById } from "@/lib/db/queries"
 import {
   formatCurrency,
   formatDateTime,
   initials,
   sentenceCaseStatus,
 } from "@/lib/format"
-import { getCustomerById, type Order, type OrderStatus } from "@/lib/mock-data"
+import type { Customer, Order, OrderStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 const LIFECYCLE: OrderStatus[] = [
@@ -97,11 +103,15 @@ function StatusStepper({ status }: { status: OrderStatus }) {
   )
 }
 
-export function OrderDetail({ order }: { order: Order }) {
-  const customer = getCustomerById(order.customerId)
-
+function OrderDetailContent({
+  order,
+  customer,
+}: {
+  order: Order
+  customer: Customer | null
+}) {
   return (
-    <div className="space-y-4">
+    <FadeIn className="space-y-4">
       <PageHeader
         title={order.orderNumber}
         description={`Placed ${formatDateTime(order.createdAt)} · Updated ${formatDateTime(order.updatedAt)}`}
@@ -181,9 +191,9 @@ export function OrderDetail({ order }: { order: Order }) {
                   </AvatarFallback>
                 </Avatar>
                 <div className="min-w-0">
-                  {customer ? (
+                  {order.customerId ? (
                     <Link
-                      href={`/customers/${customer.id}`}
+                      href={`/customers/${order.customerId}`}
                       className="font-medium text-foreground hover:underline"
                     >
                       {order.customerName}
@@ -252,6 +262,78 @@ export function OrderDetail({ order }: { order: Order }) {
           </Panel>
         </div>
       </div>
-    </div>
+    </FadeIn>
   )
+}
+
+export function OrderDetail({
+  orderId,
+  order: initialOrder,
+}: {
+  orderId?: string
+  order?: Order
+}) {
+  const [loading, setLoading] = useState(!initialOrder)
+  const [order, setOrder] = useState<Order | null>(initialOrder ?? null)
+  const [customer, setCustomer] = useState<Customer | null>(null)
+  const [notFound, setNotFound] = useState(false)
+
+  const load = useCallback(async () => {
+    const id = orderId ?? initialOrder?.id
+    if (!id) {
+      setNotFound(true)
+      setLoading(false)
+      return
+    }
+
+    try {
+      const nextOrder = initialOrder ?? (await fetchOrderById(id))
+      if (!nextOrder) {
+        setNotFound(true)
+        setOrder(null)
+        setCustomer(null)
+        return
+      }
+      setOrder(nextOrder)
+      if (nextOrder.customerId) {
+        const nextCustomer = await fetchCustomerById(nextOrder.customerId)
+        setCustomer(nextCustomer)
+      } else {
+        setCustomer(null)
+      }
+    } catch {
+      toast.error("Failed to load order")
+      setNotFound(true)
+    } finally {
+      setLoading(false)
+    }
+  }, [orderId, initialOrder])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  if (loading) {
+    return <TableSkeleton rows={6} cols={4} />
+  }
+
+  if (notFound || !order) {
+    const id = orderId ?? initialOrder?.id ?? "unknown"
+    return (
+      <div className="flex flex-col items-start gap-4 py-16">
+        <div className="space-y-1">
+          <h1 className="text-2xl font-semibold tracking-tight">
+            Order not found
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            We couldn&apos;t find an order with id{" "}
+            <span className="font-medium text-foreground">{id}</span>.
+          </p>
+        </div>
+        <Button render={<Link href="/orders" />}>Back to orders</Button>
+      </div>
+    )
+  }
+
+  return <OrderDetailContent order={order} customer={customer} />
 }

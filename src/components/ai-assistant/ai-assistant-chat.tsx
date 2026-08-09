@@ -1,138 +1,272 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
-import { Send, Sparkles } from "lucide-react"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { Send, Sparkles, Trash2 } from "lucide-react"
+import { toast } from "sonner"
 
 import { PageHeader } from "@/components/shared/page-header"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import {
-  type AiChatBlock,
-  type AiChatMessage,
-  aiAssistantHistory,
-  aiSuggestedQuestions,
-} from "@/lib/mock-data"
 import { formatTime } from "@/lib/format"
+import type { AiChatBlock, AiChatMessage } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-function cloneHistory(): AiChatMessage[] {
-  return structuredClone(aiAssistantHistory)
+const STORAGE_KEY = "agluxe-ai-chat-v1"
+
+const SUGGESTED_QUESTIONS = [
+  "How much did I sell today?",
+  "What should I restock first?",
+  "What jewelry trends should I watch?",
+  "Draft a WhatsApp follow-up for my top customer",
+]
+
+function welcomeMessage(): AiChatMessage {
+  return {
+    id: "welcome",
+    role: "assistant",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    blocks: [
+      {
+        type: "text",
+        text: "Hi — ask about sales, stock, customers, or live market trends. I can draft restock plans and follow-ups too.",
+      },
+    ],
+  }
 }
 
-function cannedReply(question: string): AiChatBlock[] {
-  const q = question.toLowerCase()
+function textFromBlocks(blocks: AiChatBlock[]) {
+  return blocks
+    .map((block) => {
+      if (block.type === "text") return block.text
+      if (block.type === "stat") {
+        return `${block.label}: ${block.value}${block.hint ? ` (${block.hint})` : ""}`
+      }
+      return block.items.map((item) => `${item.name} — ${item.meta}`).join("\n")
+    })
+    .join("\n")
+}
 
-  if (q.includes("sell") || q.includes("revenue") || q.includes("today")) {
-    return [
-      { type: "text", text: "Here's a quick snapshot of today's sales:" },
-      {
-        type: "stat",
-        label: "Today's revenue",
-        value: "$6,840",
-        hint: "+18% vs yesterday",
-      },
-      {
-        type: "text",
-        text: "12 orders completed so far — WhatsApp accounts for about 42% of volume.",
-      },
-    ]
+function loadStoredMessages(): AiChatMessage[] | null {
+  if (typeof window === "undefined") return null
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as AiChatMessage[]
+    if (!Array.isArray(parsed) || parsed.length === 0) return null
+    return parsed
+  } catch {
+    return null
   }
-
-  if (q.includes("best seller") || q.includes("best sellers")) {
-    return [
-      { type: "text", text: "Your top performers this month:" },
-      {
-        type: "product_list",
-        items: [
-          { name: "Aurora Diamond Pendant", meta: "24 units · $59,520" },
-          { name: "Bridal Glow Set", meta: "11 units · $31,790" },
-          { name: "Celeste Sapphire Ring", meta: "15 units · $28,350" },
-        ],
-      },
-    ]
-  }
-
-  if (q.includes("restock") || q.includes("stock")) {
-    return [
-      {
-        type: "text",
-        text: "These items are at or below their low-stock threshold:",
-      },
-      {
-        type: "product_list",
-        items: [
-          { name: "Celeste Sapphire Ring", meta: "3 left · threshold 5" },
-          { name: "Noir Gold Bracelet", meta: "2 left · threshold 4" },
-          { name: "Midnight Tennis Bracelet", meta: "4 left · threshold 5" },
-          { name: "Solstice Emerald Studs", meta: "Out of stock" },
-        ],
-      },
-    ]
-  }
-
-  if (q.includes("customer")) {
-    return [
-      { type: "text", text: "By lifetime spend, your top customers are:" },
-      {
-        type: "product_list",
-        items: [
-          { name: "Sofia Alvarez", meta: "8 orders · $12,450" },
-          { name: "Amelia Chen", meta: "6 orders · $8,420" },
-          { name: "Priya Nair", meta: "5 orders · $5,670" },
-        ],
-      },
-    ]
-  }
-
-  return [
-    {
-      type: "text",
-      text: "I can help with sales, inventory, customers, and catalog questions. Try one of the suggested prompts, or ask in your own words.",
-    },
-    {
-      type: "stat",
-      label: "Open conversations",
-      value: "5",
-      hint: "2 need human attention",
-    },
-  ]
 }
 
 export function AiAssistantChat() {
-  const [messages, setMessages] = useState<AiChatMessage[]>(cloneHistory)
+  const [messages, setMessages] = useState<AiChatMessage[]>([welcomeMessage()])
+  const [hydrated, setHydrated] = useState(false)
   const [draft, setDraft] = useState("")
+  const [pending, setPending] = useState(false)
+  const [statusText, setStatusText] = useState<string | null>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const messagesRef = useRef(messages)
+
+  useEffect(() => {
+    const stored = loadStoredMessages()
+    if (stored) setMessages(stored)
+    setHydrated(true)
+  }, [])
+
+  useEffect(() => {
+    messagesRef.current = messages
+    if (!hydrated) return
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(messages.slice(-40)))
+    } catch {
+      // ignore quota errors
+    }
+  }, [messages, hydrated])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" })
-  }, [messages])
+  }, [messages, pending, statusText])
 
-  function appendExchange(question: string) {
-    const text = question.trim()
-    if (!text) return
-    const now = Date.now()
-    const userMessage: AiChatMessage = {
-      id: `user-${now}`,
-      role: "user",
-      createdAt: new Date(now).toISOString(),
-      blocks: [{ type: "text", text }],
-    }
-    const assistantMessage: AiChatMessage = {
-      id: `assistant-${now}`,
-      role: "assistant",
-      createdAt: new Date(now + 1).toISOString(),
-      blocks: cannedReply(text),
-    }
-    setMessages((prev) => [...prev, userMessage, assistantMessage])
-    setDraft("")
-  }
+  const clearChat = useCallback(() => {
+    setMessages([welcomeMessage()])
+    localStorage.removeItem(STORAGE_KEY)
+  }, [])
+
+  const appendExchange = useCallback(
+    async (question: string) => {
+      const text = question.trim()
+      if (!text || pending) return
+
+      const now = Date.now()
+      const userMessage: AiChatMessage = {
+        id: `user-${now}`,
+        role: "user",
+        createdAt: new Date(now).toISOString(),
+        blocks: [{ type: "text", text }],
+      }
+
+      const assistantId = `assistant-${now}`
+      setMessages((prev) => [
+        ...prev,
+        userMessage,
+        {
+          id: assistantId,
+          role: "assistant",
+          createdAt: new Date().toISOString(),
+          blocks: [{ type: "text", text: "" }],
+        },
+      ])
+      setDraft("")
+      setPending(true)
+      setStatusText("Starting…")
+
+      const history = messagesRef.current
+        .filter((m) => m.id !== "welcome")
+        .map((m) => ({
+          role: m.role,
+          content: textFromBlocks(m.blocks),
+        }))
+
+      try {
+        const response = await fetch("/api/ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message: text, history }),
+        })
+
+        if (!response.ok) {
+          const data = (await response.json().catch(() => null)) as {
+            error?: string
+          } | null
+          throw new Error(data?.error || "Assistant request failed")
+        }
+
+        if (!response.body) throw new Error("No response stream")
+
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ""
+        let assembled = ""
+        let currentEvent = "message"
+
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          buffer += decoder.decode(value, { stream: true })
+          const parts = buffer.split("\n")
+          buffer = parts.pop() || ""
+
+          for (const line of parts) {
+            if (line.startsWith("event:")) {
+              currentEvent = line.slice(6).trim()
+              continue
+            }
+            if (!line.startsWith("data:")) continue
+            const payload = line.slice(5).trim()
+            if (!payload) continue
+
+            let data: {
+              text?: string
+              message?: string
+            }
+            try {
+              data = JSON.parse(payload) as {
+                text?: string
+                message?: string
+              }
+            } catch {
+              continue
+            }
+
+            if (currentEvent === "status" && data.text) {
+              setStatusText(data.text)
+            }
+
+            if (currentEvent === "token" && data.text) {
+              assembled += data.text
+              setStatusText(null)
+              const snapshot = assembled
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? {
+                        ...m,
+                        blocks: [{ type: "text", text: snapshot }],
+                      }
+                    : m
+                )
+              )
+            }
+
+            if (currentEvent === "error") {
+              throw new Error(data.message || "Assistant stream error")
+            }
+          }
+        }
+
+        if (!assembled.trim()) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    blocks: [
+                      {
+                        type: "text",
+                        text: "I couldn't put together a reply. Try asking again.",
+                      },
+                    ],
+                  }
+                : m
+            )
+          )
+        }
+      } catch (error) {
+        const messageText =
+          error instanceof Error ? error.message : "Assistant request failed"
+        toast.error(messageText)
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  blocks: [
+                    {
+                      type: "text",
+                      text: `I hit a snag (${messageText}). Try again in a moment.`,
+                    },
+                  ],
+                }
+              : m
+          )
+        )
+      } finally {
+        setPending(false)
+        setStatusText(null)
+      }
+    },
+    [pending]
+  )
 
   return (
     <div className="mx-auto flex h-[calc(100vh-7.5rem)] max-w-3xl flex-col">
       <PageHeader
         title="AI Assistant"
-        description="Ask about sales, stock, and customers — answers stay on this device."
+        description="Live store data, web research, and draft actions — streamed as they come."
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={clearChat}
+            disabled={pending}
+          >
+            <Trash2 data-icon="inline-start" />
+            Clear chat
+          </Button>
+        }
       />
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-[var(--shadow-card)]">
@@ -142,7 +276,9 @@ export function AiAssistantChat() {
           </span>
           <div>
             <p className="text-sm font-medium text-foreground">AGLUXE AI</p>
-            <p className="text-xs text-muted-foreground">Business copilot</p>
+            <p className="text-xs text-muted-foreground">
+              DeepSeek · Store data · Web research
+            </p>
           </div>
         </div>
 
@@ -151,18 +287,24 @@ export function AiAssistantChat() {
             {messages.map((message) => (
               <ChatRow key={message.id} message={message} />
             ))}
+            {pending && statusText && (
+              <div className="self-start rounded-2xl rounded-bl-md border border-violet-200/70 bg-violet-50 px-3.5 py-2.5 text-sm text-muted-foreground dark:border-violet-500/25 dark:bg-violet-500/10">
+                {statusText}
+              </div>
+            )}
             <div ref={bottomRef} />
           </div>
         </ScrollArea>
 
         <div className="border-t border-border p-3 sm:p-4">
           <div className="mb-3 flex flex-wrap gap-2">
-            {aiSuggestedQuestions.map((question) => (
+            {SUGGESTED_QUESTIONS.map((question) => (
               <button
                 key={question}
                 type="button"
-                onClick={() => appendExchange(question)}
-                className="rounded-full border border-border bg-muted/50 px-3 py-1 text-xs text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5"
+                disabled={pending}
+                onClick={() => void appendExchange(question)}
+                className="rounded-full border border-border bg-muted/50 px-3 py-1 text-xs text-foreground transition-colors hover:border-primary/40 hover:bg-primary/5 disabled:opacity-50"
               >
                 {question}
               </button>
@@ -172,16 +314,17 @@ export function AiAssistantChat() {
             className="flex gap-2"
             onSubmit={(event) => {
               event.preventDefault()
-              appendExchange(draft)
+              void appendExchange(draft)
             }}
           >
             <Input
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
-              placeholder="Ask about your store…"
+              placeholder="Ask about your store or the market…"
               className="flex-1"
+              disabled={pending}
             />
-            <Button type="submit" disabled={!draft.trim()}>
+            <Button type="submit" disabled={pending || !draft.trim()}>
               <Send data-icon="inline-start" />
               Send
             </Button>
@@ -194,6 +337,10 @@ export function AiAssistantChat() {
 
 function ChatRow({ message }: { message: AiChatMessage }) {
   const isUser = message.role === "user"
+  const text = textFromBlocks(message.blocks)
+  if (!isUser && !text.trim() && message.id !== "welcome") {
+    return null
+  }
 
   return (
     <div
@@ -209,18 +356,22 @@ function ChatRow({ message }: { message: AiChatMessage }) {
       )}
       <div
         className={cn(
-          "space-y-2 rounded-2xl px-3.5 py-2.5 text-sm shadow-sm",
+          "space-y-2 rounded-2xl px-3.5 py-2.5 text-sm shadow-sm whitespace-pre-wrap",
           isUser
             ? "rounded-br-md bg-primary text-primary-foreground"
             : "rounded-bl-md border border-violet-200/70 bg-violet-50 text-foreground dark:border-violet-500/25 dark:bg-violet-500/10"
         )}
       >
         {message.blocks.map((block, index) => (
-          <BlockView key={`${message.id}-${index}`} block={block} inverted={isUser} />
+          <BlockView
+            key={`${message.id}-${index}`}
+            block={block}
+            inverted={isUser}
+          />
         ))}
       </div>
       <span className="px-1 text-[10px] text-muted-foreground">
-        {formatTime(message.createdAt)}
+        {message.id === "welcome" ? "Just now" : formatTime(message.createdAt)}
       </span>
     </div>
   )
@@ -267,7 +418,9 @@ function BlockView({
           <p
             className={cn(
               "mt-0.5 text-[11px]",
-              inverted ? "text-primary-foreground/70" : "text-emerald-600 dark:text-emerald-400"
+              inverted
+                ? "text-primary-foreground/70"
+                : "text-emerald-600 dark:text-emerald-400"
             )}
           >
             {block.hint}

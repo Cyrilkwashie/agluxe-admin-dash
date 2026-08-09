@@ -1,5 +1,6 @@
 "use client"
 
+import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import {
   AlertTriangle,
@@ -20,6 +21,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts"
+import { toast } from "sonner"
 
 import { KpiCard, Panel } from "@/components/shared/kpi-card"
 import {
@@ -37,18 +39,10 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
-import { useSimulatedLoading } from "@/hooks/use-simulated-loading"
+import { useDashboardRealtime } from "@/hooks/use-dashboard-realtime"
+import { fetchOverviewMetrics } from "@/lib/db/queries"
 import { formatCurrency, formatDate } from "@/lib/format"
-import {
-  businessInsights,
-  getLowStockProducts,
-  orders,
-  overviewKpis,
-  salesByCategory,
-  salesLast7Days,
-  whatsappWidget,
-  type Insight,
-} from "@/lib/mock-data"
+import type { Insight } from "@/lib/types"
 
 const CHART_AXIS = "#94A3B8"
 const PRIMARY = "#6D3FE0"
@@ -59,6 +53,8 @@ const insightIcons: Record<Insight["icon"], typeof TrendingUp> = {
   alert: AlertTriangle,
   users: Users,
 }
+
+type OverviewData = Awaited<ReturnType<typeof fetchOverviewMetrics>>
 
 // Recharts tooltip props vary by chart type; keep this loosely typed.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -77,14 +73,40 @@ function currencyTooltip({ active, payload, label }: any) {
 }
 
 export function OverviewDashboard() {
-  const loading = useSimulatedLoading()
-  const recentOrders = [...orders]
-    .sort(
-      (a, b) =>
-        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    )
-    .slice(0, 5)
-  const lowStock = getLowStockProducts().slice(0, 5)
+  const [data, setData] = useState<OverviewData | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  const load = useCallback(async () => {
+    try {
+      const metrics = await fetchOverviewMetrics()
+      setData(metrics)
+    } catch {
+      toast.error("Failed to load overview")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useDashboardRealtime({
+    onNewOrder: () => {
+      void load()
+    },
+    onProductChange: () => {
+      void load()
+    },
+  })
+
+  const overviewKpis = data?.overviewKpis
+  const salesLast7Days = data?.salesLast7Days ?? []
+  const salesByCategory = data?.salesByCategory ?? []
+  const recentOrders = data?.recentOrders ?? []
+  const lowStock = data?.lowStockProducts ?? []
+  const whatsappWidget = data?.whatsappWidget
+  const businessInsights = data?.businessInsights ?? []
 
   return (
     <div className="mx-auto max-w-7xl space-y-4">
@@ -93,7 +115,7 @@ export function OverviewDashboard() {
         description="Today's performance across sales, stock, and conversations."
       />
 
-      {loading ? (
+      {loading || !overviewKpis || !whatsappWidget ? (
         <div className="space-y-4">
           <CardGridSkeleton count={4} />
           <div className="grid gap-4 lg:grid-cols-5">

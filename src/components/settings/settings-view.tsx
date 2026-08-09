@@ -1,10 +1,10 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { Plus } from "lucide-react"
 import { toast } from "sonner"
 
-import { FadeIn } from "@/components/shared/motion"
+import { FadeIn, TableSkeleton } from "@/components/shared/motion"
 import { PageHeader, Panel } from "@/components/shared/page-header"
 import { Button } from "@/components/ui/button"
 import { CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -12,12 +12,37 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
-  type Category,
-  businessProfile as seedProfile,
-  categories as seedCategories,
-} from "@/lib/mock-data"
+  updateBusinessProfile,
+  upsertCategory,
+} from "@/lib/db/mutations"
+import {
+  fetchBusinessSettings,
+  fetchCategories,
+  getCurrentProfile,
+} from "@/lib/db/queries"
+import type { Category } from "@/lib/types"
 
-type ProfileForm = typeof seedProfile
+type ProfileForm = {
+  ownerName: string
+  email: string
+  phone: string
+  businessName: string
+  tagline: string
+  address: string
+  currency: string
+  timezone: string
+}
+
+const emptyProfile: ProfileForm = {
+  ownerName: "",
+  email: "",
+  phone: "",
+  businessName: "",
+  tagline: "",
+  address: "",
+  currency: "USD",
+  timezone: "Africa/Accra",
+}
 
 function slugify(name: string) {
   return name
@@ -27,17 +52,53 @@ function slugify(name: string) {
     .replace(/^-|-$/g, "")
 }
 
+function settingString(
+  settings: Record<string, unknown>,
+  key: string,
+  fallback = ""
+) {
+  const value = settings[key]
+  if (typeof value === "string") return value
+  if (value == null) return fallback
+  return String(value)
+}
+
 export function SettingsView() {
-  const [profile, setProfile] = useState<ProfileForm>({ ...seedProfile })
-  const [categories, setCategories] = useState<Category[]>(
-    structuredClone(seedCategories)
-  )
+  const [profile, setProfile] = useState<ProfileForm>(emptyProfile)
+  const [categories, setCategories] = useState<Category[]>([])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState("")
 
-  function save(label: string) {
-    toast.success(`${label} saved`)
-  }
+  const load = useCallback(async () => {
+    try {
+      const [current, settings, cats] = await Promise.all([
+        getCurrentProfile(),
+        fetchBusinessSettings(),
+        fetchCategories(),
+      ])
+      setProfile({
+        ownerName: current?.fullName ?? "",
+        email: current?.email ?? "",
+        phone: settingString(settings, "phone"),
+        businessName: settingString(settings, "business_name", "AGLUXE"),
+        tagline: settingString(settings, "tagline"),
+        address: settingString(settings, "address"),
+        currency: settingString(settings, "currency", "USD"),
+        timezone: settingString(settings, "timezone", "Africa/Accra"),
+      })
+      setCategories(cats)
+    } catch {
+      toast.error("Failed to load settings")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
 
   function updateField<K extends keyof ProfileForm>(
     key: K,
@@ -46,17 +107,68 @@ export function SettingsView() {
     setProfile((prev) => ({ ...prev, [key]: value }))
   }
 
-  function addCategory() {
+  async function saveProfile() {
+    setSaving(true)
+    try {
+      await updateBusinessProfile({
+        fullName: profile.ownerName,
+        phone: profile.phone,
+      })
+      toast.success("Profile saved")
+    } catch {
+      toast.error("Failed to save profile")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function saveBusiness() {
+    setSaving(true)
+    try {
+      await updateBusinessProfile({
+        businessName: profile.businessName,
+        tagline: profile.tagline,
+        address: profile.address,
+        currency: profile.currency,
+        timezone: profile.timezone,
+        phone: profile.phone,
+      })
+      toast.success("Business info saved")
+    } catch {
+      toast.error("Failed to save business info")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function addCategory() {
     const name = newName.trim()
     if (!name) return
-    const slug = slugify(name) || `category-${Date.now()}`
-    setCategories((prev) => [
-      ...prev,
-      { id: `cat-local-${Date.now()}`, name, slug },
-    ])
-    setNewName("")
-    setAdding(false)
-    toast.success("Category added")
+    setSaving(true)
+    try {
+      await upsertCategory(name)
+      setNewName("")
+      setAdding(false)
+      toast.success("Category added")
+      const cats = await fetchCategories()
+      setCategories(cats)
+    } catch {
+      toast.error("Failed to add category")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-4">
+        <PageHeader
+          title="Settings"
+          description="Store profile, business details, and product categories."
+        />
+        <TableSkeleton rows={6} cols={2} />
+      </div>
+    )
   }
 
   return (
@@ -99,7 +211,11 @@ export function SettingsView() {
                 className="sm:col-span-2"
               />
               <div className="sm:col-span-2">
-                <Button type="button" onClick={() => save("Profile")}>
+                <Button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void saveProfile()}
+                >
                   Save
                 </Button>
               </div>
@@ -138,7 +254,11 @@ export function SettingsView() {
                 onChange={(value) => updateField("timezone", value)}
               />
               <div className="sm:col-span-2">
-                <Button type="button" onClick={() => save("Business info")}>
+                <Button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void saveBusiness()}
+                >
                   Save
                 </Button>
               </div>
@@ -175,7 +295,7 @@ export function SettingsView() {
                     onKeyDown={(event) => {
                       if (event.key === "Enter") {
                         event.preventDefault()
-                        addCategory()
+                        void addCategory()
                       }
                     }}
                   />
@@ -186,7 +306,12 @@ export function SettingsView() {
                   )}
                 </div>
                 <div className="flex gap-2">
-                  <Button type="button" size="sm" onClick={addCategory}>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={saving}
+                    onClick={() => void addCategory()}
+                  >
                     Add
                   </Button>
                   <Button
@@ -205,21 +330,27 @@ export function SettingsView() {
             )}
 
             <ul className="divide-y divide-border rounded-xl border border-border">
-              {categories.map((category) => (
-                <li
-                  key={category.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3"
-                >
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-foreground">
-                      {category.name}
-                    </p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      /{category.slug}
-                    </p>
-                  </div>
+              {categories.length === 0 ? (
+                <li className="px-4 py-6 text-center text-sm text-muted-foreground">
+                  No categories yet
                 </li>
-              ))}
+              ) : (
+                categories.map((category) => (
+                  <li
+                    key={category.id}
+                    className="flex items-center justify-between gap-3 px-4 py-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-foreground">
+                        {category.name}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        /{category.slug}
+                      </p>
+                    </div>
+                  </li>
+                ))
+              )}
             </ul>
           </TabsContent>
         </Tabs>

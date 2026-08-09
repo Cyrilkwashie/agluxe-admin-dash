@@ -23,8 +23,8 @@ export type NavGroup = {
   items: NavItem[]
 }
 
-/** Sum of unread conversation badges in mock inbox */
-export const CONVERSATIONS_UNREAD = 4
+/** Unread badge; live count can be wired from conversations later */
+export const CONVERSATIONS_UNREAD = 0
 
 export const navGroups: NavGroup[] = [
   {

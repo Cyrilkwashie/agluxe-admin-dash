@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 import { toast } from "sonner"
 
@@ -8,15 +8,30 @@ import { DataTable, type DataTableColumn } from "@/components/shared/data-table"
 import { FadeIn, TableSkeleton } from "@/components/shared/motion"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
-import { useSimulatedLoading } from "@/hooks/use-simulated-loading"
+import { fetchCustomers } from "@/lib/db/queries"
 import { exportToCsv } from "@/lib/export-csv"
 import { formatCurrency, formatDate, initials } from "@/lib/format"
-import { customers as mockCustomers, type Customer } from "@/lib/mock-data"
+import type { Customer } from "@/lib/types"
 
 export function CustomersTable() {
-  const loading = useSimulatedLoading()
-  const [customers] = useState<Customer[]>(mockCustomers)
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [loading, setLoading] = useState(true)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+
+  const load = useCallback(async () => {
+    try {
+      const rows = await fetchCustomers()
+      setCustomers(rows)
+    } catch {
+      toast.error("Failed to load customers")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
 
   const columns: DataTableColumn<Customer>[] = [
     {

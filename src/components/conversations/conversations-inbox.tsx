@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { ArrowLeft, Send } from "lucide-react"
 import { formatDistanceToNow } from "date-fns"
 import { toast } from "sonner"
@@ -13,11 +13,14 @@ import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
-  type ChatMessage,
-  type Conversation,
-  conversations as seedConversations,
-} from "@/lib/mock-data"
+  handBackConversation,
+  sendAdminMessage,
+  takeOverConversation,
+} from "@/lib/db/mutations"
+import { fetchConversations } from "@/lib/db/queries"
 import { formatCurrency, formatTime, initials } from "@/lib/format"
+import { createClient } from "@/lib/supabase/client"
+import type { ChatMessage, Conversation } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 type InboxFilter =
@@ -34,10 +37,6 @@ const FILTERS: { value: InboxFilter; label: string }[] = [
   { value: "human", label: "Human active" },
   { value: "orders", label: "Orders pending" },
 ]
-
-function cloneConversations(): Conversation[] {
-  return structuredClone(seedConversations)
-}
 
 function relativeOrTime(iso: string) {
   const date = new Date(iso)
@@ -64,10 +63,53 @@ function matchesFilter(conversation: Conversation, filter: InboxFilter) {
 }
 
 export function ConversationsInbox() {
-  const [items, setItems] = useState<Conversation[]>(cloneConversations)
+  const [items, setItems] = useState<Conversation[]>([])
+  const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState<InboxFilter>("all")
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [draft, setDraft] = useState("")
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(async (opts?: { quiet?: boolean }) => {
+    try {
+      if (!opts?.quiet) setLoading(true)
+      const rows = await fetchConversations()
+      setItems(rows)
+    } catch {
+      toast.error("Failed to load conversations")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    const supabase = createClient()
+    const channel = supabase
+      .channel("agluxe-conversations")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "messages" },
+        () => {
+          void load({ quiet: true })
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "conversations" },
+        () => {
+          void load({ quiet: true })
+        }
+      )
+      .subscribe()
+
+    return () => {
+      void supabase.removeChannel(channel)
+    }
+  }, [load])
 
   const filtered = useMemo(
     () => items.filter((c) => matchesFilter(c, filter)),
@@ -90,76 +132,46 @@ export function ConversationsInbox() {
     setDraft("")
   }
 
-  function updateConversation(
-    id: string,
-    updater: (conversation: Conversation) => Conversation
-  ) {
-    setItems((prev) => prev.map((c) => (c.id === id ? updater(c) : c)))
+  async function takeOver(id: string) {
+    setBusy(true)
+    try {
+      await takeOverConversation(id)
+      toast.success("You took over this conversation")
+      await load({ quiet: true })
+    } catch {
+      toast.error("Could not take over conversation")
+    } finally {
+      setBusy(false)
+    }
   }
 
-  function takeOver(id: string) {
-    const now = new Date().toISOString()
-    updateConversation(id, (c) => ({
-      ...c,
-      handler: "HUMAN",
-      lastMessage: "You took over this conversation.",
-      lastMessageAt: now,
-      messages: [
-        ...c.messages,
-        {
-          id: `local-${Date.now()}`,
-          senderType: "SYSTEM",
-          messageType: "SYSTEM",
-          content: "You took over this conversation.",
-          createdAt: now,
-        },
-      ],
-    }))
-    toast.success("You took over this conversation")
+  async function handBack(id: string) {
+    setBusy(true)
+    try {
+      await handBackConversation(id)
+      toast.success("Handed back to AI")
+      await load({ quiet: true })
+    } catch {
+      toast.error("Could not hand back conversation")
+    } finally {
+      setBusy(false)
+    }
   }
 
-  function handBack(id: string) {
-    const now = new Date().toISOString()
-    updateConversation(id, (c) => ({
-      ...c,
-      handler: "AI",
-      lastMessage: "Conversation handed back to AI.",
-      lastMessageAt: now,
-      messages: [
-        ...c.messages,
-        {
-          id: `local-${Date.now()}`,
-          senderType: "SYSTEM",
-          messageType: "SYSTEM",
-          content: "Conversation handed back to AI.",
-          createdAt: now,
-        },
-      ],
-    }))
-    toast.success("Handed back to AI")
-  }
-
-  function sendMessage() {
+  async function sendMessage() {
     if (!selected || selected.handler !== "HUMAN") return
     const text = draft.trim()
     if (!text) return
-    const now = new Date().toISOString()
-    updateConversation(selected.id, (c) => ({
-      ...c,
-      lastMessage: text,
-      lastMessageAt: now,
-      messages: [
-        ...c.messages,
-        {
-          id: `local-${Date.now()}`,
-          senderType: "ADMIN",
-          messageType: "TEXT",
-          content: text,
-          createdAt: now,
-        },
-      ],
-    }))
-    setDraft("")
+    setBusy(true)
+    try {
+      await sendAdminMessage(selected.id, text)
+      setDraft("")
+      await load({ quiet: true })
+    } catch {
+      toast.error("Failed to send message")
+    } finally {
+      setBusy(false)
+    }
   }
 
   return (
@@ -197,7 +209,9 @@ export function ConversationsInbox() {
           </div>
 
           <ScrollArea className="min-h-0 flex-1">
-            {filtered.length === 0 ? (
+            {loading ? (
+              <p className="p-4 text-sm text-muted-foreground">Loading…</p>
+            ) : filtered.length === 0 ? (
               <EmptyState
                 title="No conversations"
                 description="Nothing matches this filter."
@@ -295,7 +309,11 @@ export function ConversationsInbox() {
                   </p>
                 </div>
                 {selected.handler === "AI" ? (
-                  <Button size="sm" onClick={() => takeOver(selected.id)}>
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => void takeOver(selected.id)}
+                  >
                     Take over conversation
                   </Button>
                 ) : (
@@ -306,7 +324,8 @@ export function ConversationsInbox() {
                     <Button
                       variant="outline"
                       size="sm"
-                      onClick={() => handBack(selected.id)}
+                      disabled={busy}
+                      onClick={() => void handBack(selected.id)}
                     >
                       Hand back to AI
                     </Button>
@@ -332,7 +351,7 @@ export function ConversationsInbox() {
                   className="flex gap-2"
                   onSubmit={(event) => {
                     event.preventDefault()
-                    sendMessage()
+                    void sendMessage()
                   }}
                 >
                   <Input
@@ -343,13 +362,15 @@ export function ConversationsInbox() {
                         ? "Type a reply…"
                         : "Composer locked while AI is handling"
                     }
-                    disabled={selected.handler !== "HUMAN"}
+                    disabled={selected.handler !== "HUMAN" || busy}
                     className="flex-1"
                   />
                   <Button
                     type="submit"
                     size="default"
-                    disabled={selected.handler !== "HUMAN" || !draft.trim()}
+                    disabled={
+                      selected.handler !== "HUMAN" || !draft.trim() || busy
+                    }
                   >
                     <Send data-icon="inline-start" />
                     Send

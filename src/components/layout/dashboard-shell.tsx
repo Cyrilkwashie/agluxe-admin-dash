@@ -8,6 +8,7 @@ import {
   SidebarProvider,
   useSidebar,
 } from "@/components/layout/sidebar-context"
+import { DashboardRealtimeProvider } from "@/hooks/use-dashboard-realtime"
 import {
   Sheet,
   SheetContent,
@@ -66,7 +67,9 @@ function DashboardFrame({ children }: { children: ReactNode }) {
 export function DashboardShell({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider>
-      <DashboardFrame>{children}</DashboardFrame>
+      <DashboardRealtimeProvider>
+        <DashboardFrame>{children}</DashboardFrame>
+      </DashboardRealtimeProvider>
     </SidebarProvider>
   )
 }

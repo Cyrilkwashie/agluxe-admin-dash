@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
 import { Package } from "lucide-react"
 import { toast } from "sonner"
 
@@ -40,16 +40,11 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Textarea } from "@/components/ui/textarea"
-import { useSimulatedLoading } from "@/hooks/use-simulated-loading"
+import { useDashboardRealtime } from "@/hooks/use-dashboard-realtime"
+import { adjustStock } from "@/lib/db/mutations"
+import { fetchMovements, fetchProducts } from "@/lib/db/queries"
 import { formatDateTime, sentenceCaseStatus } from "@/lib/format"
-import {
-  businessProfile,
-  inventoryMovements as initialMovements,
-  products as initialProducts,
-  type InventoryMovement,
-  type MovementType,
-  type Product,
-} from "@/lib/mock-data"
+import type { InventoryMovement, MovementType, Product } from "@/lib/types"
 
 const ADJUST_TYPES: MovementType[] = [
   "PURCHASE",
@@ -59,24 +54,41 @@ const ADJUST_TYPES: MovementType[] = [
   "ADJUSTMENT",
 ]
 
-function signedQuantity(type: MovementType, quantity: number) {
-  const abs = Math.abs(quantity)
-  if (type === "SALE" || type === "DAMAGE") return -abs
-  if (type === "PURCHASE" || type === "RETURN") return abs
-  return quantity
-}
-
 export function InventoryView() {
-  const loading = useSimulatedLoading()
-  const [products, setProducts] = useState<Product[]>(() => [...initialProducts])
-  const [movements, setMovements] = useState<InventoryMovement[]>(() => [
-    ...initialMovements,
-  ])
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [products, setProducts] = useState<Product[]>([])
+  const [movements, setMovements] = useState<InventoryMovement[]>([])
   const [adjustOpen, setAdjustOpen] = useState(false)
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null)
   const [quantity, setQuantity] = useState("1")
   const [movementType, setMovementType] = useState<MovementType>("PURCHASE")
   const [reason, setReason] = useState("")
+
+  const load = useCallback(async () => {
+    try {
+      const [nextProducts, nextMovements] = await Promise.all([
+        fetchProducts(),
+        fetchMovements(),
+      ])
+      setProducts(nextProducts)
+      setMovements(nextMovements)
+    } catch {
+      toast.error("Failed to load inventory")
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useDashboardRealtime({
+    onProductChange: () => {
+      void load()
+    },
+  })
 
   const stockRows = useMemo(() => {
     return [...products]
@@ -99,51 +111,30 @@ export function InventoryView() {
     setAdjustOpen(true)
   }
 
-  function handleAdjust(event: FormEvent) {
+  async function handleAdjust(event: FormEvent) {
     event.preventDefault()
     if (!selectedProduct) return
 
     const raw = Number(quantity)
     if (!Number.isFinite(raw) || raw === 0) return
 
-    const delta = signedQuantity(movementType, raw)
-    const previousQuantity = selectedProduct.stockQuantity
-    const newQuantity = Math.max(0, previousQuantity + delta)
-
-    setProducts((prev) =>
-      prev.map((product) =>
-        product.id === selectedProduct.id
-          ? {
-              ...product,
-              stockQuantity: newQuantity,
-              status:
-                newQuantity === 0 && product.status === "ACTIVE"
-                  ? "OUT_OF_STOCK"
-                  : newQuantity > 0 && product.status === "OUT_OF_STOCK"
-                    ? "ACTIVE"
-                    : product.status,
-            }
-          : product
-      )
-    )
-
-    const movement: InventoryMovement = {
-      id: `m${Date.now()}`,
-      productId: selectedProduct.id,
-      productName: selectedProduct.name,
-      type: movementType,
-      quantity: delta,
-      previousQuantity,
-      newQuantity,
-      reason: reason.trim() || "Manual stock adjustment",
-      userName: businessProfile.ownerName,
-      createdAt: new Date().toISOString(),
+    setSaving(true)
+    try {
+      await adjustStock({
+        productId: selectedProduct.id,
+        type: movementType,
+        quantity: raw,
+        reason: reason.trim() || "Manual stock adjustment",
+      })
+      setAdjustOpen(false)
+      setSelectedProduct(null)
+      toast.success("Stock adjusted")
+      await load()
+    } catch {
+      toast.error("Failed to adjust stock")
+    } finally {
+      setSaving(false)
     }
-
-    setMovements((prev) => [movement, ...prev])
-    setAdjustOpen(false)
-    setSelectedProduct(null)
-    toast.success("Stock adjusted")
   }
 
   return (
@@ -325,7 +316,7 @@ export function InventoryView() {
 
           <form
             id="adjust-stock-form"
-            onSubmit={handleAdjust}
+            onSubmit={(e) => void handleAdjust(e)}
             className="space-y-4"
           >
             <div className="space-y-2">
@@ -393,7 +384,7 @@ export function InventoryView() {
             >
               Cancel
             </Button>
-            <Button type="submit" form="adjust-stock-form">
+            <Button type="submit" form="adjust-stock-form" disabled={saving}>
               Apply adjustment
             </Button>
           </DialogFooter>
