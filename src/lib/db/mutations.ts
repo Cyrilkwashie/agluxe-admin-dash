@@ -14,6 +14,39 @@ function slugify(name: string) {
     .replace(/^-|-$/g, "")
 }
 
+export async function createCustomer(input: {
+  name: string
+  phone?: string
+  email?: string
+  address?: string
+  city?: string
+  region?: string
+  notes?: string
+  preferredChannel?: OrderSource
+}) {
+  const supabase = createClient()
+  const name = input.name.trim()
+  if (!name) throw new Error("Name is required")
+
+  const { data, error } = await supabase
+    .from("customers")
+    .insert({
+      name,
+      phone: input.phone?.trim() || null,
+      email: input.email?.trim() || null,
+      address: input.address?.trim() || null,
+      city: input.city?.trim() || null,
+      region: input.region?.trim() || null,
+      notes: input.notes?.trim() || null,
+      preferred_channel: input.preferredChannel ?? "MANUAL",
+    })
+    .select("id")
+    .single()
+
+  if (error) throw error
+  return data.id as string
+}
+
 export async function upsertProduct(input: {
   id?: string
   name: string
