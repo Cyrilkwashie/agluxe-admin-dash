@@ -10,7 +10,11 @@ export async function updateSession(request: NextRequest) {
   const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim()
 
   if (!rawUrl || !key) {
-    if (!request.nextUrl.pathname.startsWith("/login")) {
+    const pathname = request.nextUrl.pathname
+    if (
+      !pathname.startsWith("/login") &&
+      !pathname.startsWith("/api/whatsapp/webhook")
+    ) {
       const redirectUrl = request.nextUrl.clone()
       redirectUrl.pathname = "/login"
       return NextResponse.redirect(redirectUrl)
@@ -44,7 +48,8 @@ export async function updateSession(request: NextRequest) {
   const pathname = request.nextUrl.pathname
   const isLogin = pathname.startsWith("/login")
   const isAuthCallback = pathname.startsWith("/auth")
-  const isPublic = isLogin || isAuthCallback
+  const isWhatsAppWebhook = pathname.startsWith("/api/whatsapp/webhook")
+  const isPublic = isLogin || isAuthCallback || isWhatsAppWebhook
 
   if (!user && !isPublic) {
     const redirectUrl = request.nextUrl.clone()

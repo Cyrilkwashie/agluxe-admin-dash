@@ -14,7 +14,6 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   handBackConversation,
-  sendAdminMessage,
   takeOverConversation,
 } from "@/lib/db/mutations"
 import { fetchConversations } from "@/lib/db/queries"
@@ -164,11 +163,24 @@ export function ConversationsInbox() {
     if (!text) return
     setBusy(true)
     try {
-      await sendAdminMessage(selected.id, text)
+      const response = await fetch("/api/whatsapp/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: selected.id,
+          content: text,
+        }),
+      })
+      const data = (await response.json()) as { error?: string }
+      if (!response.ok) {
+        throw new Error(data.error || "Failed to send message")
+      }
       setDraft("")
       await load({ quiet: true })
-    } catch {
-      toast.error("Failed to send message")
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : "Failed to send message"
+      )
     } finally {
       setBusy(false)
     }
