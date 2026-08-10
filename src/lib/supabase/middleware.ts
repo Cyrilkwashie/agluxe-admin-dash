@@ -49,7 +49,9 @@ export async function updateSession(request: NextRequest) {
   const isLogin = pathname.startsWith("/login")
   const isAuthCallback = pathname.startsWith("/auth")
   const isWhatsAppWebhook = pathname.startsWith("/api/whatsapp/webhook")
-  const isPublic = isLogin || isAuthCallback || isWhatsAppWebhook
+  const isPublicLegal =
+    pathname.startsWith("/privacy") || pathname.startsWith("/terms")
+  const isPublic = isLogin || isAuthCallback || isWhatsAppWebhook || isPublicLegal
 
   if (!user && !isPublic) {
     const redirectUrl = request.nextUrl.clone()
